@@ -1,0 +1,24 @@
+# 帳號資訊（絕對不能上傳）
+cookies*.txt
+*.cookies
+
+# 個人設定與紀錄
+gui_settings.json
+yt-dlp_easydownloader_data/
+
+# 下載內容
+downloads/
+segments/
+
+# 外部程式（執行時自動下載；ffmpeg 為 GPL，不隨原始碼轉發）
+*.exe
+*.zip
+*.verify
+
+# Python / 打包
+__pycache__/
+.build_venv/
+.build_tmp/
+build/
+dist/
+*.spec
