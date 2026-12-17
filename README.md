@@ -27,7 +27,15 @@
 
 ### exe 版（不需要安裝 Python）
 
-到 [Releases](../../releases) 下載 `yt-dlp_快速下載器.exe`，並用同頁附的 SHA256 核對檔案。放在任一資料夾後直接執行。
+到 [Releases](../../releases) 下載 `yt-dlp_easydownloader-vYYYYMMDD.exe`，並用同頁附的 `SHA256SUMS.txt` 核對檔案。放在任一資料夾後直接執行，檔名可以自行改成 `yt-dlp_快速下載器.exe`。
+
+核對方式（PowerShell）：
+
+```
+Get-FileHash .\yt-dlp_easydownloader-v20261126.exe -Algorithm SHA256
+```
+
+PyInstaller 打包的 exe 偶爾會被防毒軟體誤判。若有疑慮，可核對 SHA256，或改用 Python 版、自行打包。
 
 ### Python 版
 
