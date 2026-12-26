@@ -78,7 +78,7 @@ python tests_easydownloader.py
 
 ## 關於開發
 
-本程式在開發過程中使用 AI（Claude）協助撰寫與修改程式碼。
+本程式在開發過程中使用 AI（Perplexity AI、Claude）協助撰寫與修改程式碼。
 
 ## 授權
 
