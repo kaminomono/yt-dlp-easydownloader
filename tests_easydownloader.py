@@ -447,6 +447,56 @@ class ClipCheckTest(unittest.TestCase):
 
 
 
+class SegmentBatchTest(unittest.TestCase):
+    """片段批次貼上：每行「開始~結束 檔名」。"""
+    URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30"
+
+    def parse(self, text, existing=()):
+        return m.parse_segment_batch(text, self.URL, existing)
+
+    def test_normal(self):
+        r = self.parse("00:02:01.500~00:03:02.250 月のしずく")
+        self.assertEqual(r["items"], [{"line": 1, "start_ms": 121500, "end_ms": 182250, "name": "月のしずく"}])
+        self.assertEqual((r["errors"], r["duplicates"]), ([], []))
+
+    def test_name_optional_and_spaces(self):
+        r = self.parse("00:01:00~00:02:00\n00:03:00-00:04:00 まったまたね  (live ver.)  ")
+        self.assertEqual([i["name"] for i in r["items"]], ["", "まったまたね  (live ver.)"])
+
+    def test_millis_and_mmss(self):
+        r = self.parse("2:01.5-3:02.25 a\n75:30~76:00 b")
+        self.assertEqual([(i["start_ms"], i["end_ms"]) for i in r["items"]], [(121500, 182250), (4530000, 4560000)])
+
+    def test_separators(self):
+        r = self.parse("0:01~0:02\n0:03-0:04\n0:05～0:06\n0:07〜0:08\n0:09 - 0:10 x")
+        self.assertEqual(len(r["items"]), 5); self.assertEqual(r["errors"], [])
+
+    def test_blank_lines_skipped(self):
+        r = self.parse("\n   \n0:01~0:02\n\n")
+        self.assertEqual(len(r["items"]), 1); self.assertEqual(r["items"][0]["line"], 3); self.assertEqual(r["errors"], [])
+
+    def test_bad_format(self):
+        r = self.parse("這不是時間\n0:61~1:30\n0:10~abc\n120-150 純秒數\n1-2 第二首")
+        self.assertEqual(r["items"], [])
+        self.assertEqual([n for n, _ in r["errors"]], [1, 2, 3, 4, 5])
+        self.assertIn("格式不符", r["errors"][0][1])
+        self.assertIn("開始時間", r["errors"][1][1])
+        self.assertIn("結束時間", r["errors"][2][1])
+
+    def test_end_before_start(self):
+        r = self.parse("0:30~0:10\n0:30~0:30")
+        self.assertEqual([why for _, why in r["errors"]], ["結束時間必須晚於開始時間"] * 2)
+
+    def test_duplicates(self):
+        queued = [{"url": "https://youtu.be/dQw4w9WgXcQ", "start_ms": 60000, "end_ms": 120000}]   # 不同寫法、同一部影片
+        r = self.parse("0:01:00~0:02:00 已在佇列\n0:03:00~0:04:00 a\n00:03:00.000-00:04:00 同批重複", queued)
+        self.assertEqual(len(r["items"]), 1)
+        self.assertEqual(r["duplicates"], [(1, "與佇列中的項目重複"), (3, "與第 2 行重複")])
+        other = [{"url": "https://youtu.be/AAAAAAAAAAA", "start_ms": 60000, "end_ms": 120000}]     # 別的影片同時間不算重複
+        self.assertEqual(len(self.parse("0:01:00~0:02:00", other)["items"]), 1)
+
+
+
 if __name__ == "__main__":
     print(f"測試對象：{TARGET.name}")
     unittest.main(verbosity=2)

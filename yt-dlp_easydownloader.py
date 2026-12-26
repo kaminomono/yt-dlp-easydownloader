@@ -61,7 +61,7 @@ if getattr(sys, 'frozen', False):
 else:
     BASE_DIR = Path(__file__).resolve().parent
 
-APP_VERSION = "20261126"
+APP_VERSION = "20261226"
 
 YTDLP_NAME = "yt-dlp.exe" if platform.system() == "Windows" else "yt-dlp"
 FFMPEG_NAME = "ffmpeg.exe" if platform.system() == "Windows" else "ffmpeg"
@@ -2006,6 +2006,51 @@ def parse_youtube_time_param(value):
     return int(round((h * 3600 + mi * 60 + sec) * 1000))
 
 
+# ───────── 片段批次貼上（格式同 ffmpeg 裁切工具、yt-enhancer 的「複製片段格式」） ─────────
+# 每行：開始~結束 檔名（檔名可省略、可含空格）；分隔符號接受 ~ - ～ 〜；時間需含冒號（MM:SS 或 HH:MM:SS，毫秒可省略）
+# 起訖時間先寬鬆擷取，再交給 parse_time_ms() 判斷，錯誤訊息才能指出是哪個時間不正確
+_SEG_BATCH_LINE_RE = re.compile(r"^\s*([^\s~\-\uFF5E\u301C]+)\s*[~\-\uFF5E\u301C]\s*(\S+)(?:\s+(.*?))?\s*$")
+
+
+def segment_video_key(url):
+    """重複判斷用：同一部影片的不同網址寫法（youtu.be、watch?v=…&t=）視為相同；取不到 ID 時用網址本身。"""
+    return extract_video_id(url) or (url or "").strip()
+
+
+def parse_segment_batch(text, url="", existing=()):
+    """解析批次貼上的多行片段。
+    existing：佇列中已有的項目（含 url、start_ms、end_ms），用來略過重複。
+    回傳 {"items": [{"line", "start_ms", "end_ms", "name"}], "errors": [(行號, 原因)], "duplicates": [(行號, 原因)]}。"""
+    key = segment_video_key(url)
+    queued = {(segment_video_key(it.get("url")), it.get("start_ms") or 0, it.get("end_ms")) for it in existing}
+    seen = {}
+    items, errors, duplicates = [], [], []
+    for n, raw in enumerate((text or "").splitlines(), 1):
+        line = raw.replace("\ufeff", "").strip()
+        if not line:
+            continue                                     # 空白行直接略過
+        m = _SEG_BATCH_LINE_RE.match(line)
+        if not m:
+            errors.append((n, "格式不符，應為「開始~結束 檔名」")); continue
+        st_text, en_text, name = m.group(1), m.group(2), (m.group(3) or "").strip()
+        st = parse_time_ms(st_text) if ":" in st_text else None    # 不接受純秒數，避免把一般文字誤判成時間
+        en = parse_time_ms(en_text) if ":" in en_text else None
+        if st is None:
+            errors.append((n, f"開始時間格式不正確（{st_text}）")); continue
+        if en is None:
+            errors.append((n, f"結束時間格式不正確（{en_text}）")); continue
+        if en <= st:
+            errors.append((n, "結束時間必須晚於開始時間")); continue
+        ident = (key, st, en)
+        if ident in queued:
+            duplicates.append((n, "與佇列中的項目重複")); continue
+        if ident in seen:
+            duplicates.append((n, f"與第 {seen[ident]} 行重複")); continue
+        seen[ident] = n
+        items.append({"line": n, "start_ms": st, "end_ms": en, "name": name})
+    return {"items": items, "errors": errors, "duplicates": duplicates}
+
+
 def parse_segment_url(text):
     """解析片段網址：回傳 {"url", "start_ms", "is_clip"}。
     t= / start= 參數會帶入開始時間；/clip/ 剪輯片段連結的時間由 yt-dlp 讀取（下載時再取得）。"""
@@ -2940,6 +2985,7 @@ class App(tk.Tk):
         self.seg_name_var = tk.StringVar()
         ttk.Entry(r, textvariable=self.seg_name_var, width=24).pack(side="left", padx=4)
         ttk.Button(r, text="加入佇列", command=self._seg_add).pack(side="left", padx=8)
+        ttk.Button(r, text="批次貼上…", command=self._seg_batch_dialog).pack(side="left")
         ttk.Label(af, text="時間格式：1:23:45.5、5:30、330（秒）。結束留空＝到影片結尾。"
                            "網址帶 &t=1h2m3s 會自動填入開始時間；YouTube「剪輯片段」(/clip/) 連結的時間在下載時自動讀取。",
                   foreground="gray", wraplength=900, justify="left").pack(anchor="w", padx=10, pady=(0, 6))
@@ -3043,6 +3089,62 @@ class App(tk.Tk):
         self.seg_queue.append(item)
         self.seg_start_var.set(""); self.seg_end_var.set(""); self.seg_name_var.set("")   # 網址保留，方便同一部影片再加片段
         self._seg_refresh_tree(); self._seg_save_queue()
+
+    def _seg_batch_dialog(self):
+        """批次貼上：多行「開始~結束 檔名」，網址使用目前網址欄的影片。"""
+        raw = self.seg_url_var.get().strip()
+        if not raw:
+            messagebox.showwarning("提示", "請先在網址欄輸入影片網址，批次貼上的片段都會套用這部影片。"); return
+        info = parse_segment_url(raw)
+        if not (info["url"].startswith("http") or re.fullmatch(r"[\w-]{11}", raw)):
+            messagebox.showwarning("提示", "網址格式不正確。"); return
+        if info["is_clip"]:
+            messagebox.showwarning("提示", "剪輯片段（/clip/）連結不支援批次貼上，請改用原影片網址。"); return
+        url = info["url"]
+        dlg = tk.Toplevel(self); dlg.title("批次貼上片段"); dlg.transient(self); dlg.grab_set()
+        ttk.Label(dlg, text=f"影片：{url}", foreground="#1f4e79").pack(anchor="w", padx=10, pady=(10, 2))
+        ttk.Label(dlg, text="每行一段：開始~結束 檔名（例：00:02:01.500~00:03:02.250 曲名）。"
+                            "分隔符號可用 ~ 或 -；時間用 MM:SS 或 HH:MM:SS，毫秒可省略；檔名可省略。"
+                            "網址帶的 t= 參數不會使用，以貼上的時間為準。",
+                  foreground="gray", wraplength=640, justify="left").pack(anchor="w", padx=10)
+        box = scrolledtext.ScrolledText(dlg, width=80, height=12, font=("Consolas", 10))
+        box.pack(fill="both", expand=True, padx=10, pady=6)
+        preview_var = tk.StringVar(value="")
+        ttk.Label(dlg, textvariable=preview_var, justify="left", wraplength=640).pack(anchor="w", padx=10)
+        bf = ttk.Frame(dlg); bf.pack(fill="x", padx=10, pady=10)
+        state = {"result": None}
+
+        def refresh(_e=None):
+            res = parse_segment_batch(box.get("1.0", "end"), url, self.seg_queue)
+            state["result"] = res
+            lines = [f"可加入 {len(res['items'])} 筆｜無法解析 {len(res['errors'])} 行｜重複略過 {len(res['duplicates'])} 行"]
+            problems = sorted(res["errors"] + res["duplicates"])
+            lines += [f"第 {n} 行：{why}" for n, why in problems[:12]]
+            if len(problems) > 12:
+                lines.append(f"……另有 {len(problems) - 12} 行")
+            preview_var.set("\n".join(lines))
+            add_btn.configure(text=f"加入 {len(res['items'])} 筆", state="normal" if res["items"] else "disabled")
+            box.edit_modified(False)
+
+        def add():
+            res = state["result"] or parse_segment_batch(box.get("1.0", "end"), url, self.seg_queue)
+            for row in res["items"]:
+                self._seg_uid += 1
+                self.seg_queue.append({"uid": str(self._seg_uid), "url": url, "start_ms": row["start_ms"],
+                                       "end_ms": row["end_ms"], "name": row["name"], "is_clip": False,
+                                       "status": "等待中", "title": ""})
+            self._seg_refresh_tree(); self._seg_save_queue()
+            skipped = len(res["errors"]) + len(res["duplicates"])
+            self.log(f"[片段] 批次貼上：加入 {len(res['items'])} 筆" + (f"，略過 {skipped} 行（無法解析 {len(res['errors'])}、重複 {len(res['duplicates'])}）" if skipped else "") + "。")
+            if res["duplicates"]:
+                messagebox.showinfo("批次貼上", f"已加入 {len(res['items'])} 筆。\n有 {len(res['duplicates'])} 行與佇列或同批內容重複，已略過。", parent=dlg)
+            dlg.destroy()
+
+        add_btn = ttk.Button(bf, text="加入 0 筆", command=add, state="disabled"); add_btn.pack(side="right")
+        ttk.Button(bf, text="取消", command=dlg.destroy).pack(side="right", padx=6)
+        box.bind("<<Modified>>", lambda e: box.edit_modified() and refresh())
+        box.focus_set()
+        refresh()
 
     def _seg_row_values(self, it):
         start = "（剪輯片段）" if it["is_clip"] and it["start_ms"] is None else format_clock(it["start_ms"] or 0)
